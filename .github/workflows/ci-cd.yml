@@ -1,0 +1,83 @@
+name: CI/CD Pipeline
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: 下载仓库代码
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 安装Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.9'
+          cache: 'pip'
+
+      - name: 安装依赖包
+        run: |
+          pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: 检查数据文件是否修改
+        id: check_changes
+        run: |
+          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
+            BASE_REF=${{ github.base_ref }}
+            git diff --name-only origin/$BASE_REF ${{ github.sha }} | grep 'training_data.csv'
+          else
+            git diff --name-only ${{ github.event.before }} ${{ github.sha }} | grep 'training_data.csv'
+          fi
+          if [ $? -eq 0 ]; then
+            echo "changed=true" >> $GITHUB_OUTPUT
+          else
+            echo "changed=false" >> $GITHUB_OUTPUT
+          fi
+
+      - name: 训练模型
+        if: steps.check_changes.outputs.changed == 'true'
+        run: |
+          python train_model.py
+          ls -l linear_model.txt
+
+      - name: 把模型推到release分支
+        if: steps.check_changes.outputs.changed == 'true'
+        run: |
+          git config --local user.email "action@github.com"
+          git config --local user.name "GitHub Action"
+          
+          git fetch origin release || true
+          git checkout release || git checkout --orphan release
+          rm -rf *
+          git checkout main -- linear_model.txt
+          git add linear_model.txt
+          git commit -m "Update linear model - v${{ github.run_number }}"
+          git push -f origin release
+
+      - name: 创建Release
+        if: steps.check_changes.outputs.changed == 'true'
+        uses: softprops/action-gh-release@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tag_name: v${{ github.run_number }}
+          name: Release v${{ github.run_number }}
+          body: |
+            自动生成的模型发布
+            - 因为修改了training_data.csv触发
+            - 运行编号: ${{ github.run_number }}
+          files: ./linear_model.txt
+          draft: false
+          prerelease: false
